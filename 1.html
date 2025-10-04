@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Построение маршрута с выбором точек</title>
+    <meta name="description" content="Выберите точки на карте для построения маршрута" />
+    <style>
+        html,
+        body,
+        #container {
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+        }
+
+        .controls {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: white;
+            padding: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+            z-index: 1;
+        }
+
+        .controls button {
+            padding: 8px 15px;
+            font-size: 14px;
+            border: none;
+            border-radius: 5px;
+            background-color: #0078FF;
+            color: white;
+            cursor: pointer;
+            margin-right: 5px;
+            transition: background-color 0.3s;
+        }
+
+        .controls button:hover {
+            background-color: #0056cc;
+        }
+
+        .controls button:disabled {
+            background: #f2f2f2;
+            color: #6e6d6d;
+            cursor: not-allowed;
+        }
+
+        .status-panel {
+            position: absolute;
+            top: 80px;
+            left: 10px;
+            background: white;
+            padding: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+            max-width: 300px;
+            z-index: 1;
+        }
+
+        .instructions-panel {
+            position: absolute;
+            top: 180px;
+            left: 10px;
+            background: white;
+            padding: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+            max-width: 350px;
+            max-height: 400px;
+            overflow-y: auto;
+            z-index: 1;
+            display: none;
+        }
+
+        .instruction-step {
+            margin-bottom: 10px;
+            padding: 8px;
+            border-left: 3px solid #0078FF;
+            background: #f8f9fa;
+        }
+
+        .instruction-step.active {
+            background: #e3f2fd;
+            border-left-color: #ff4444;
+            font-weight: bold;
+        }
+
+        .distance {
+            color: #666;
+            font-size: 12px;
+            margin-top: 3px;
+        }
+
+        .point-info {
+            margin: 5px 0;
+            padding: 5px;
+            background: #f0f8ff;
+            border-radius: 3px;
+        }
+    </style>
+</head>
+
+<body>
+<div id="container"></div>
+<div class="controls">
+    <button id="startSelectionButton">Выбрать точки маршрута</button>
+    <button id="buildRouteButton" disabled>Построить маршрут</button>
+    <button id="resetButton">Сбросить</button>
+</div>
+<div class="status-panel" id="statusPanel">
+    <h3>Выбор точек маршрута</h3>
+    <div id="startPointInfo" class="point-info" style="display: none;">
+        <strong>Начальная точка:</strong> <span id="startCoords"></span>
+    </div>
+    <div id="endPointInfo" class="point-info" style="display: none;">
+        <strong>Конечная точка:</strong> <span id="endCoords"></span>
+    </div>
+    <p id="selectionHint">Нажмите "Выбрать точки маршрута" и кликните на карте для выбора начальной и конечной точек</p>
+</div>
+<div class="instructions-panel" id="instructionsPanel">
+    <h3>Инструкции по маршруту</h3>
+    <div id="routeInfo"></div>
+    <div id="instructionsList"></div>
+</div>
+<script src="https://mapgl.2gis.com/api/js/v1"></script>
+<script>
+    const map = new mapgl.Map('container', {
+        center: [37.6173, 55.7517],
+        zoom: 12,
+        key: '1cc04c95-a1cf-440c-87e6-884bb8266a27',
+    });
+
+    const markers = [];
+    let routeLine = null;
+    let instructionMarkers = [];
+    let startPoint = null;
+    let endPoint = null;
+    let isSelecting = false;
+    let selectionPhase = 'start'; // 'start' или 'end'
+
+    const startSelectionButton = document.getElementById('startSelectionButton');
+    const buildRouteButton = document.getElementById('buildRouteButton');
+    const resetButton = document.getElementById('resetButton');
+    const statusPanel = document.getElementById('statusPanel');
+    const instructionsPanel = document.getElementById('instructionsPanel');
+    const instructionsList = document.getElementById('instructionsList');
+    const routeInfo = document.getElementById('routeInfo');
+    const startPointInfo = document.getElementById('startPointInfo');
+    const endPointInfo = document.getElementById('endPointInfo');
+    const startCoords = document.getElementById('startCoords');
+    const endCoords = document.getElementById('endCoords');
+    const selectionHint = document.getElementById('selectionHint');
+
+    // Обработчики событий
+    startSelectionButton.addEventListener('click', startPointSelection);
+    buildRouteButton.addEventListener('click', buildRouteFromSelectedPoints);
+    resetButton.addEventListener('click', resetMap);
+
+    function startPointSelection() {
+        resetMap();
+        isSelecting = true;
+        selectionPhase = 'start';
+        startSelectionButton.disabled = true;
+        buildRouteButton.disabled = true;
+        selectionHint.textContent = 'Кликните на карте для выбора НАЧАЛЬНОЙ точки';
+        statusPanel.style.background = '#fff3cd';
+    }
+
+    function buildRouteFromSelectedPoints() {
+        if (!startPoint || !endPoint) {
+            alert('Пожалуйста, выберите обе точки маршрута');
+            return;
+        }
+
+        // Создаем JSON с выбранными точками
+        const routeRequest = {
+            start: {
+                name: "Выбранная начальная точка",
+                lng: startPoint.lng,
+                lat: startPoint.lat
+            },
+            end: {
+                name: "Выбранная конечная точка",
+                lng: endPoint.lng,
+                lat: endPoint.lat
+            }
+        };
+
+        // Здесь будет вызов API для получения детального маршрута
+        // Пока используем имитацию API
+        simulateRouteAPI(routeRequest);
+    }
+
+    function simulateRouteAPI(routeRequest) {
+        // Имитация работы API - в реальности здесь будет fetch запрос
+        console.log('Отправка данных в API:', routeRequest);
+
+        // Генерируем детальный маршрут на основе выбранных точек
+        const detailedRoute = generateDetailedRoute(routeRequest);
+
+        // Отображаем полученный маршрут
+        displayDetailedRoute(detailedRoute);
+    }
+
+    function generateDetailedRoute(routeRequest) {
+        const startLng = routeRequest.start.lng;
+        const startLat = routeRequest.start.lat;
+        const endLng = routeRequest.end.lng;
+        const endLat = routeRequest.end.lat;
+
+        // Вычисляем промежуточные точки (упрощенный алгоритм)
+        const steps = [];
+        const numSteps = 8;
+
+        for (let i = 1; i <= numSteps; i++) {
+            const progress = i / (numSteps + 1);
+            const lng = startLng + (endLng - startLng) * progress;
+            const lat = startLat + (endLat - startLat) * progress;
+
+            steps.push({
+                from: {
+                    lng: i === 1 ? startLng : steps[i-2].to.lng,
+                    lat: i === 1 ? startLat : steps[i-2].to.lat
+                },
+                to: {
+                    lng: lng,
+                    lat: lat
+                },
+                instruction: getInstructionForStep(i, numSteps),
+                distance: Math.round(calculateDistance(
+                    i === 1 ? startLat : steps[i-2].to.lat,
+                    i === 1 ? startLng : steps[i-2].to.lng,
+                    lat, lng
+                )),
+                type: getStepType(i, numSteps)
+            });
+        }
+
+        // Добавляем финальный шаг до конечной точки
+        steps.push({
+            from: {
+                lng: steps[steps.length-1].to.lng,
+                lat: steps[steps.length-1].to.lat
+            },
+            to: {
+                lng: endLng,
+                lat: endLat
+            },
+            instruction: "Вы прибыли в конечную точку",
+            distance: Math.round(calculateDistance(
+                steps[steps.length-1].to.lat,
+                steps[steps.length-1].to.lng,
+                endLat, endLng
+            )),
+            type: "destination"
+        });
+
+        const totalDistance = steps.reduce((sum, step) => sum + step.distance, 0);
+
+        return {
+            name: "Сгенерированный маршрут",
+            description: "Маршрут построен на основе выбранных точек",
+            totalDistance: totalDistance,
+            estimatedTime: Math.round(totalDistance / 80) + " минут", // 80 м/мин - средняя скорость пешехода
+            start: routeRequest.start,
+            end: routeRequest.end,
+            steps: steps
+        };
+    }
+
+    function getInstructionForStep(stepIndex, totalSteps) {
+        const instructions = [
+            "Начните движение в северном направлении",
+            "Продолжайте движение прямо",
+            "На развилке держитесь правой стороны",
+            "Поверните налево на следующем перекрестке",
+            "Идите прямо по главной дороге",
+            "На кольце сверните на второй съезд",
+            "Продолжайте движение по указателям",
+            "Держитесь левой стороны дороги",
+            "Следуйте прямо до конечной точки"
+        ];
+        return instructions[stepIndex - 1] || "Продолжайте движение";
+    }
+
+    function getStepType(stepIndex, totalSteps) {
+        if (stepIndex === totalSteps) return "destination";
+        if (stepIndex % 3 === 0) return "turn_left";
+        if (stepIndex % 4 === 0) return "turn_right";
+        return "straight";
+    }
+
+    function calculateDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371000; // радиус Земли в метрах
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLon/2) * Math.sin(dLon/2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        return R * c;
+    }
+
+    function displayDetailedRoute(routeData) {
+        // Собираем все координаты для построения линии маршрута
+        const allCoordinates = [];
+        allCoordinates.push([routeData.start.lng, routeData.start.lat]);
+
+        // Очищаем предыдущие инструкции
+        instructionsList.innerHTML = '';
+        routeInfo.innerHTML = `
+                <div style="background: #e8f5e8; padding: 10px; border-radius: 3px; margin-bottom: 10px;">
+                    <strong>Общая информация:</strong><br>
+                    Расстояние: ${Math.round(routeData.totalDistance)} м<br>
+                    Время: ${routeData.estimatedTime}
+                </div>
+            `;
+
+        // Обрабатываем каждый шаг маршрута
+        routeData.steps.forEach((step, index) => {
+            allCoordinates.push([step.to.lng, step.to.lat]);
+
+            // Добавляем инструкцию в панель
+            const instructionElement = document.createElement('div');
+            instructionElement.className = 'instruction-step';
+            instructionElement.innerHTML = `
+                    <strong>Шаг ${index + 1}:</strong> ${step.instruction}
+                    <div class="distance">${step.distance} м</div>
+                `;
+            instructionsList.appendChild(instructionElement);
+        });
+
+        // Отображаем линию маршрута
+        renderRoute(allCoordinates);
+
+        // Показываем панель инструкций
+        instructionsPanel.style.display = 'block';
+
+        buildRouteButton.disabled = true;
+        startSelectionButton.disabled = false;
+    }
+
+    // Обработчик клика по карте
+    map.on('click', (event) => {
+        if (!isSelecting || !event.lngLat) return;
+
+        const [lng, lat] = event.lngLat;
+
+        if (selectionPhase === 'start') {
+            startPoint = { lng, lat };
+            startCoords.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+            startPointInfo.style.display = 'block';
+
+            // Добавляем маркер начальной точки
+            const marker = new mapgl.Marker(map, {
+                coordinates: [lng, lat],
+                icon: 'https://docs.2gis.com/img/dotMarker.svg',
+                color: '#ff4444',
+                label: {
+                    text: 'А',
+                    position: 'top',
+                }
+            });
+            markers.push(marker);
+
+            selectionPhase = 'end';
+            selectionHint.textContent = 'Кликните на карте для выбора КОНЕЧНОЙ точки';
+
+        } else if (selectionPhase === 'end') {
+            endPoint = { lng, lat };
+            endCoords.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+            endPointInfo.style.display = 'block';
+
+            // Добавляем маркер конечной точки
+            const marker = new mapgl.Marker(map, {
+                coordinates: [lng, lat],
+                icon: 'https://docs.2gis.com/img/dotMarker.svg',
+                color: '#44ff44',
+                label: {
+                    text: 'Б',
+                    position: 'top',
+                }
+            });
+            markers.push(marker);
+
+            isSelecting = false;
+            selectionPhase = 'start';
+            selectionHint.textContent = 'Точки выбраны. Нажмите "Построить маршрут"';
+            statusPanel.style.background = 'white';
+            buildRouteButton.disabled = false;
+            startSelectionButton.disabled = false;
+        }
+    });
+
+    function renderRoute(coordinates) {
+        if (routeLine) {
+            routeLine.destroy();
+        }
+        routeLine = new mapgl.Polyline(map, {
+            coordinates: coordinates,
+            width: 6,
+            color: "#0078FF",
+            opacity: 0.8,
+        });
+    }
+
+    function resetMap() {
+        if (routeLine) routeLine.destroy();
+        markers.forEach((marker) => marker.destroy());
+        markers.length = 0;
+        instructionMarkers.forEach((marker) => marker.destroy());
+        instructionMarkers.length = 0;
+
+        startPoint = null;
+        endPoint = null;
+        isSelecting = false;
+        selectionPhase = 'start';
+
+        instructionsList.innerHTML = '';
+        instructionsPanel.style.display = 'none';
+        startPointInfo.style.display = 'none';
+        endPointInfo.style.display = 'none';
+
+        startSelectionButton.disabled = false;
+        buildRouteButton.disabled = true;
+        selectionHint.textContent = 'Нажмите "Выбрать точки маршрута" и кликните на карте для выбора начальной и конечной точек';
+        statusPanel.style.background = 'white';
+
+        map.setCenter([37.6173, 55.7517]);
+        map.setZoom(12);
+    }
+</script>
+</body>
+
+</html>
